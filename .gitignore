@@ -1,0 +1,6 @@
+# Dataset mentah tidak dimasukkan ke GitHub (folder Anggota 1, ~240 MB).
+# Salinan lokal tetap ada di masing-masing komputer anggota.
+Dataset wajah/
+
+__pycache__/
+*.pyc

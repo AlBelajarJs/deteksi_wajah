@@ -1,0 +1,40 @@
+{
+  "detektor": "MediaPipe BlazeFace (Tasks API, mode IMAGE)",
+  "file_model": "models/blaze_face_short_range.tflite",
+  "min_confidence": 0.5,
+  "pemilihan_wajah": "kotak terbesar",
+  "margin_crop": 0.25,
+  "ukuran_output": [
+    128,
+    128
+  ],
+  "mode_output": "grayscale uint8",
+  "clahe": false,
+  "hog": {
+    "orientations": 9,
+    "pixels_per_cell": [
+      8,
+      8
+    ],
+    "cells_per_block": [
+      2,
+      2
+    ],
+    "block_norm": "L2-Hys",
+    "feature_vector": true
+  },
+  "lbp": {
+    "P": 8,
+    "R": 1,
+    "method": "uniform",
+    "bin_histogram": 10
+  },
+  "dimensi_fitur": 8110,
+  "label_names": [
+    "Algifari",
+    "Deo",
+    "Mawa",
+    "Verdy"
+  ],
+  "folder_duplikat_ditemukan_diproses": false
+}
