@@ -1,0 +1,3 @@
+Kondisi,test_clean,test_sesi_baru,orang_asing
+"Sebelum Perbaikan (4 Kelas, Tanpa CLAHE/Tidak Dikenali)",1.0,0.7166666666666667,0.0
+"Sesudah Perbaikan (5 Kelas, lbp_spatial + CLAHE + Align)",0.94,0.8466666666666667,0.85

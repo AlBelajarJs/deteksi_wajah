@@ -1,0 +1,6 @@
+.git
+__pycache__
+*.pyc
+Dataset wajah
+.DS_Store
+Thumbs.db

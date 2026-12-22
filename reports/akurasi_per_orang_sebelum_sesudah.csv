@@ -1,0 +1,6 @@
+kelas,sebelum_test_clean,sesudah_test_clean,sebelum_sesi_baru,sesudah_sesi_baru
+Algifari,1.0,1.0,0.5833,0.7833
+Deo,1.0,1.0,0.5667,0.7333
+Mawa,1.0,1.0,0.7167,0.85
+Verdy,1.0,0.9,1.0,0.9833
+Orang Asing (di luar tidak_dikenali),0.0,0.85,0.0,0.85

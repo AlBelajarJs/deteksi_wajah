@@ -1,0 +1,6 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+port = 8095
+headless = true

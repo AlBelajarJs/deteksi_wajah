@@ -1,0 +1,6 @@
+kelas,precision,recall,f1_score,support
+Algifari,0.94,0.7833,0.8545,60
+Deo,0.898,0.7333,0.8073,60
+Mawa,0.9623,0.85,0.9027,60
+Tidak Dikenali,0.6481,0.875,0.7447,80
+Verdy,0.9833,0.9833,0.9833,60

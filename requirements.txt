@@ -1,0 +1,12 @@
+opencv-python-headless
+mediapipe
+scikit-image
+scikit-learn==1.8.0
+joblib
+numpy
+pandas
+matplotlib
+pillow
+streamlit
+streamlit-webrtc
+av

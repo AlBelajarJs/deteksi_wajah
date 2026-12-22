@@ -1,0 +1,5 @@
+metode,dimensi,cv_clean_acc,cv_sesi_baru_acc,val_clean_acc,val_sesi_baru_acc,skor_gabungan
+lbp_spatial,160,0.9067,0.8389,0.94,0.8833,0.8922
+hog_lbp,8110,0.7933,0.7889,0.94,0.9233,0.8614
+hog,8100,0.7933,0.7956,0.94,0.9133,0.8606
+lbp_global,10,0.78,0.6911,0.8,0.7133,0.7461

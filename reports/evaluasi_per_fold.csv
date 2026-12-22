@@ -1,0 +1,11 @@
+model,fold,n_test,accuracy,f1_macro,best_params
+SVM,1,40,1.0,1.0,"{""classifier__C"": ""1"", ""classifier__gamma"": ""scale""}"
+SVM,2,40,1.0,1.0,"{""classifier__C"": ""1"", ""classifier__gamma"": ""scale""}"
+SVM,3,40,1.0,1.0,"{""classifier__C"": ""1"", ""classifier__gamma"": ""scale""}"
+SVM,4,40,1.0,1.0,"{""classifier__C"": ""1"", ""classifier__gamma"": ""scale""}"
+SVM,5,40,1.0,1.0,"{""classifier__C"": ""1"", ""classifier__gamma"": ""scale""}"
+Extra Trees,1,40,1.0,1.0,"{""max_features"": ""0.1"", ""n_estimators"": ""200""}"
+Extra Trees,2,40,1.0,1.0,"{""max_features"": ""sqrt"", ""n_estimators"": ""300""}"
+Extra Trees,3,40,1.0,1.0,"{""max_features"": ""sqrt"", ""n_estimators"": ""200""}"
+Extra Trees,4,40,1.0,1.0,"{""max_features"": ""sqrt"", ""n_estimators"": ""300""}"
+Extra Trees,5,40,0.975,0.9749373433583959,"{""max_features"": ""sqrt"", ""n_estimators"": ""200""}"
