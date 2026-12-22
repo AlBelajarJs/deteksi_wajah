@@ -22,8 +22,10 @@ Jalankan:
 """
 
 from collections import deque
+from datetime import datetime
+import hashlib
+import io
 import json
-import re
 import threading
 import warnings
 from pathlib import Path
@@ -68,79 +70,56 @@ def muat_detektor_wajah():
     return pp.buat_detektor(model_path=str(ROOT / pp.MODEL_PATH), min_confidence=pp.MIN_CONFIDENCE)
 
 
-def _bangun_ulang_extratrees(feature_method: str, metrics: dict | None) -> ExtraTreesClassifier:
-    """Fallback deterministik jika .joblib berbeda versi scikit-learn."""
-    crop_dir = ROOT / "hasil_preprocessing" / "wajah_crop"
-    if not crop_dir.exists():
-        raise FileNotFoundError(f"Folder crop tidak ditemukan untuk rebuild: {crop_dir}")
-
-    detector = pp.buat_detektor(model_path=str(ROOT / pp.MODEL_PATH), min_confidence=0.3)
-    X_list, y_list = [], []
-    try:
-        for kelas in sorted(d.name for d in crop_dir.iterdir() if d.is_dir()):
-            files = sorted(
-                (crop_dir / kelas).glob("*.png"),
-                key=lambda p: tuple(int(x) for x in re.findall(r"\d+", p.stem)) or (0,),
-            )
-            for f in files:
-                img = cv2.imread(str(f), cv2.IMREAD_GRAYSCALE)
-                if img is None:
-                    continue
-                if img.shape != (pp.OUTPUT_SIZE, pp.OUTPUT_SIZE):
-                    img = cv2.resize(img, (pp.OUTPUT_SIZE, pp.OUTPUT_SIZE), interpolation=cv2.INTER_AREA)
-                aligned = pp.luruskan_crop_wajah(img, detector)
-                for _, img_aug in pp.augmentasi_wajah_training(aligned):
-                    img_clahe = pp.terapkan_clahe(img_aug)
-                    X_list.append(pp.ekstrak_fitur(img_clahe, metode=feature_method))
-                    y_list.append(kelas)
-    finally:
-        detector.close()
-
-    bp = (metrics or {}).get("best_params", {})
-    md_raw = bp.get("max_depth", "14")
-    mf_raw = bp.get("max_features", "0.25")
-    clf = ExtraTreesClassifier(
-        n_estimators=int(bp.get("n_estimators", 250)),
-        max_depth=None if str(md_raw) == "None" else int(md_raw),
-        min_samples_leaf=int(bp.get("min_samples_leaf", 2)),
-        min_samples_split=int(bp.get("min_samples_split", 2)),
-        max_features=mf_raw if mf_raw in ("sqrt", "log2") else float(mf_raw),
-        class_weight=str(bp.get("class_weight", "balanced_subsample")),
-        random_state=42,
-        n_jobs=1,
-    )
-    clf.fit(np.vstack(X_list).astype(np.float32), np.array(y_list, dtype=str))
-    return clf
-
-
 @st.cache_resource
-def muat_model_extratrees() -> tuple[ExtraTreesClassifier, list[str], str, float, float]:
-    """Memuat ExtraTreesClassifier terlatih, `model.classes_`, metode fitur, dan 2 batas validasi."""
-    metrics = json.loads(PATH_METRICS.read_text(encoding="utf-8")) if PATH_METRICS.exists() else None
-    feature_method = str((metrics or {}).get("feature_method", "lbp_spatial"))
-    kal = (metrics or {}).get("calibrated_thresholds", {})
-    conf_threshold = float(kal.get("confidence_threshold", 0.44))
-    margin_threshold = float(kal.get("margin_threshold", 0.12))
+def _muat_model_extratrees_cached(
+    model_path_str: str,
+    model_mtime: float,
+    metrics_path_str: str,
+    metrics_mtime: float,
+) -> tuple[ExtraTreesClassifier, list[str], str, float, float, str]:
+    """Memuat ExtraTreesClassifier langsung dari file `.joblib` terbaru (kunci cache = path + mtime)."""
+    model_path = Path(model_path_str)
+    metrics_path = Path(metrics_path_str)
+    if not model_path.exists():
+        raise FileNotFoundError(f"File model tidak ditemukan: {model_path}")
 
-    model = None
-    if PATH_MODEL.exists():
-        try:
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always", InconsistentVersionWarning)
-                loaded = joblib.load(PATH_MODEL)
-            if isinstance(loaded, ExtraTreesClassifier) and not any(
-                issubclass(w.category, InconsistentVersionWarning) for w in caught
-            ):
-                _ = loaded.predict_proba(np.zeros((1, loaded.n_features_in_), dtype=np.float32))
-                model = loaded
-        except Exception:
-            model = None
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.exists() else {}
+    feature_method = str(metrics.get("feature_method", "lbp_spatial"))
+    kal = metrics.get("calibrated_thresholds", {})
+    conf_threshold = float(kal.get("confidence_threshold", 0.32))
+    margin_threshold = float(kal.get("margin_threshold", 0.02))
 
-    if model is None:
-        model = _bangun_ulang_extratrees(feature_method, metrics)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", InconsistentVersionWarning)
+        loaded = joblib.load(model_path)
+    if any(issubclass(w.category, InconsistentVersionWarning) for w in caught):
+        msgs = "; ".join(str(w.message) for w in caught)
+        raise RuntimeError(f"Versi scikit-learn model tidak cocok: {msgs}")
+    if not isinstance(loaded, ExtraTreesClassifier):
+        raise TypeError(f"Model harus ExtraTreesClassifier, bukan {type(loaded).__name__}")
 
-    label_names = [str(c) for c in model.classes_]
-    return model, label_names, feature_method, conf_threshold, margin_threshold
+    _ = loaded.predict_proba(np.zeros((1, loaded.n_features_in_), dtype=np.float32))
+    label_names = [str(c) for c in loaded.classes_]
+    waktu_diubah = datetime.fromtimestamp(model_mtime).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+
+    print(
+        f"[STARTUP] Model dimuat: path={model_path.resolve()} | "
+        f"waktu_diubah={waktu_diubah} | model.classes_={label_names} | "
+        f"fitur={feature_method} | conf_threshold={conf_threshold} | margin_threshold={margin_threshold}",
+        flush=True,
+    )
+    return loaded, label_names, feature_method, conf_threshold, margin_threshold, waktu_diubah
+
+
+def muat_model_extratrees() -> tuple[ExtraTreesClassifier, list[str], str, float, float, str]:
+    """Memastikan model terbaru di disk yang dimuat berdasarkan mtime file."""
+    model_path = PATH_MODEL.resolve()
+    metrics_path = PATH_METRICS.resolve()
+    model_mtime = model_path.stat().st_mtime
+    metrics_mtime = metrics_path.stat().st_mtime if metrics_path.exists() else 0.0
+    return _muat_model_extratrees_cached(
+        str(model_path), model_mtime, str(metrics_path), metrics_mtime
+    )
 
 
 @st.cache_data
@@ -282,13 +261,29 @@ class LiveFrameStore:
             self.latest_detections = []
 
 
-def baca_gambar_upload(uploaded_file) -> tuple[Image.Image, np.ndarray]:
-    """Membaca file gambar dengan koreksi orientasi EXIF -> (PIL RGB, BGR ndarray)."""
-    pil_img = Image.open(uploaded_file)
+def baca_gambar_upload(uploaded_file) -> tuple[Image.Image, np.ndarray, str]:
+    """Membaca byte gambar upload secara segar (tanpa cache) + koreksi EXIF -> (PIL RGB, BGR ndarray, sha256)."""
+    if hasattr(uploaded_file, "getvalue"):
+        raw_bytes = uploaded_file.getvalue()
+    elif hasattr(uploaded_file, "seek"):
+        uploaded_file.seek(0)
+        raw_bytes = uploaded_file.read()
+    else:
+        raw_bytes = Path(uploaded_file).read_bytes()
+
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    pil_img = Image.open(io.BytesIO(raw_bytes))
     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
     rgb = np.array(pil_img)
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    return pil_img, bgr
+    return pil_img, bgr, file_hash
+
+
+def _encode_png_fresh(img_arr: np.ndarray) -> bytes:
+    """Membuat ulang buffer PNG baru di memori untuk gambar hasil agar tidak memakai hasil lama."""
+    buf = io.BytesIO()
+    Image.fromarray(img_arr).save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def gambar_kotak_wajah(
@@ -391,24 +386,26 @@ def prediksi_satu_wajah(
     }
 
 
-def proses_frame_live(
+def jalankan_prediksi_gambar(
     img_bgr: np.ndarray,
     detector,
     detector_lock: threading.Lock,
     model: ExtraTreesClassifier,
     feature_method: str,
+    conf_threshold: float = 0.32,
+    margin_threshold: float = 0.02,
     smoother: FaceTrackSmoother | None = None,
-    conf_threshold: float = 0.44,
-    margin_threshold: float = 0.12,
+    output_bgr: bool = True,
 ) -> tuple[np.ndarray, list[dict]]:
-    """Proses satu frame video live untuk semua wajah terdeteksi (CLAHE + alignment + 10-frame smoothing)."""
+    """SATU alur deteksi, alignment, CLAHE, ekstraksi fitur, dan prediksi untuk Upload, Live, & Capture."""
     with detector_lock:
         wajah_list = pp.proses_semua_wajah(img_bgr, detector, align=True, apply_clahe=True)
 
+    base_canvas = img_bgr.copy() if output_bgr else cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
     if not wajah_list:
         if smoother is not None:
             smoother.update_and_smooth([], [])
-        return img_bgr.copy(), []
+        return base_canvas, []
 
     class_names = [str(c) for c in model.classes_]
     boxes = [
@@ -426,11 +423,11 @@ def proses_frame_live(
     else:
         smoothed = [(i + 1, raw_probs_batch[i], 1) for i in range(len(wajah_list))]
 
-    annotated = img_bgr.copy()
+    annotated = base_canvas
     hasil_wajah = []
-    for (_, info), (track_id, avg_probs, n_frames) in zip(wajah_list, smoothed):
+    for (wajah_crop, info), (track_id, probs, n_frames) in zip(wajah_list, smoothed):
         pred = prediksi_satu_wajah(
-            avg_probs,
+            probs,
             class_names,
             conf_threshold=conf_threshold,
             margin_threshold=margin_threshold,
@@ -443,22 +440,56 @@ def proses_frame_live(
             label_teks=label_teks,
             top3_teks=top3_teks,
             dikenali=pred["dikenali"],
-            is_bgr=True,
+            is_bgr=output_bgr,
         )
         hasil_wajah.append({
             "track_id": track_id,
             "nama": pred["nama"],
+            "top1_kelas": pred["top1_kelas"],
             "dikenali": pred["dikenali"],
             "alasan": pred["alasan"],
             "confidence": pred["confidence"],
             "margin": pred["margin"],
             "top3": pred["top3"],
+            "df_prob": pred["df_prob"],
             "frames_averaged": n_frames,
             "bbox": [info["x_min"], info["y_min"], info["x_max"], info["y_max"]],
             "det_confidence": info["confidence"],
+            "sudut_mata": info["sudut_mata"],
+            "wajah_crop": wajah_crop,
         })
 
     return annotated, hasil_wajah
+
+
+def proses_frame_live(
+    img_bgr: np.ndarray,
+    detector,
+    detector_lock: threading.Lock,
+    model: ExtraTreesClassifier,
+    feature_method: str,
+    smoother: FaceTrackSmoother | None = None,
+    conf_threshold: float = 0.32,
+    margin_threshold: float = 0.02,
+) -> tuple[np.ndarray, list[dict]]:
+    """Proses satu frame video live memakai jalur prediksi tunggal dengan smoothing 10 frame."""
+    annotated_bgr, dets = jalankan_prediksi_gambar(
+        img_bgr=img_bgr,
+        detector=detector,
+        detector_lock=detector_lock,
+        model=model,
+        feature_method=feature_method,
+        conf_threshold=conf_threshold,
+        margin_threshold=margin_threshold,
+        smoother=smoother,
+        output_bgr=True,
+    )
+    # Jangan simpan array crop di LiveFrameStore untuk menghemat memori snapshot
+    ringkas = [
+        {k: v for k, v in d.items() if k not in ("wajah_crop", "df_prob")}
+        for d in dets
+    ]
+    return annotated_bgr, ringkas
 
 
 def tangani_tombol_capture(session_state: dict) -> bool:
@@ -505,6 +536,8 @@ def _inisialisasi_session_state():
         st.session_state["captured_snapshot"] = None
     if "capture_warning" not in st.session_state:
         st.session_state["capture_warning"] = None
+    if "upload_widget_key" not in st.session_state:
+        st.session_state["upload_widget_key"] = 0
 
 
 def render_tab_live_deteksi(
@@ -619,57 +652,62 @@ def proses_dan_tampilkan_upload(
     feature_method: str,
     conf_threshold: float,
     margin_threshold: float,
-):
-    """Memproses gambar upload menggunakan fungsi preprocessing & prediksi yang SAMA dengan live."""
+) -> list[dict]:
+    """Memproses gambar upload lewat fungsi prediksi TUNGGAL (sama dengan Live & Capture), tanpa cache/session."""
     try:
-        pil_rgb, img_bgr = baca_gambar_upload(uploaded_file)
+        pil_rgb, img_bgr, file_hash = baca_gambar_upload(uploaded_file)
     except Exception as exc:
         st.error(f"Gagal membaca gambar `{nama_sumber}`: {exc}")
-        return
+        return []
 
-    with detector_lock:
-        wajah_list = pp.proses_semua_wajah(img_bgr, detector, align=True, apply_clahe=True)
+    annotated_rgb, daftar_pred = jalankan_prediksi_gambar(
+        img_bgr=img_bgr,
+        detector=detector,
+        detector_lock=detector_lock,
+        model=model,
+        feature_method=feature_method,
+        conf_threshold=conf_threshold,
+        margin_threshold=margin_threshold,
+        smoother=None,
+        output_bgr=False,
+    )
 
-    if not wajah_list:
+    if not daftar_pred:
+        print(f"[UPLOAD] File: {nama_sumber} (sha256={file_hash}) | Terdeteksi: 0 wajah", flush=True)
         col_img, col_msg = st.columns([1, 1.4])
         with col_img:
-            st.image(pil_rgb, caption=f"Foto Asli: {nama_sumber}", use_container_width=True)
+            st.image(_encode_png_fresh(np.array(pil_rgb)), caption=f"Foto Asli: {nama_sumber}", use_container_width=True)
         with col_msg:
             st.warning(f"Tidak ada wajah terdeteksi pada `{nama_sumber}`.")
-        return
+        return []
 
-    class_names = [str(c) for c in model.classes_]
-    annotated_rgb = np.array(pil_rgb)
-    daftar_pred = []
+    # Cetak nama file dan 3 probabilitas teratas tiap wajah ke log server
+    print(f"[UPLOAD] File: {nama_sumber} (sha256={file_hash}) | Terdeteksi: {len(daftar_pred)} wajah", flush=True)
+    for idx, d in enumerate(daftar_pred, start=1):
+        top3_log = ", ".join(f"{t['nama']}={t['probabilitas']*100:.2f}%" for t in d["top3"])
+        print(
+            f"[UPLOAD]   -> {nama_sumber} | Wajah #{idx}: Hasil={d['nama']} ({d['confidence']*100:.2f}%) | "
+            f"Top-3: [{top3_log}] | Margin={d['margin']*100:.2f}% | "
+            f"Alasan={d['alasan'] or 'terdaftar'}",
+            flush=True,
+        )
 
-    for wajah_crop, info in wajah_list:
-        fitur = pp.ekstrak_fitur(wajah_crop, metode=feature_method).reshape(1, -1)
-        probs = model.predict_proba(fitur)[0]
-        pred = prediksi_satu_wajah(
-            probs,
-            class_names,
-            conf_threshold=conf_threshold,
-            margin_threshold=margin_threshold,
-        )
-        label_teks = f"{pred['nama']} ({pred['confidence'] * 100:.1f}%)"
-        top3_teks = " | ".join(f"{t['nama']}:{t['probabilitas']*100:.0f}%" for t in pred["top3"])
-        annotated_rgb = gambar_kotak_wajah(
-            annotated_rgb, info, label_teks=label_teks, top3_teks=top3_teks, dikenali=pred["dikenali"], is_bgr=False
-        )
-        daftar_pred.append((wajah_crop, info, pred))
+    # Selalu buat ulang gambar hasil PNG di memori setiap upload
+    annotated_png = _encode_png_fresh(annotated_rgb)
 
     col1, col2, col3 = st.columns([1.15, 0.8, 1.3])
     with col1:
-        st.image(annotated_rgb, caption=f"Deteksi ({len(daftar_pred)} wajah)", use_container_width=True)
+        st.image(annotated_png, caption=f"Deteksi ({len(daftar_pred)} wajah) — {nama_sumber}", use_container_width=True)
     with col2:
-        for idx, (wajah_crop, info, _) in enumerate(daftar_pred, start=1):
+        for idx, pred in enumerate(daftar_pred, start=1):
+            crop_png = _encode_png_fresh(pred["wajah_crop"])
             st.image(
-                wajah_crop,
-                caption=f"Wajah #{idx}: {pp.OUTPUT_SIZE}×{pp.OUTPUT_SIZE} Aligned+CLAHE (sudut {info['sudut_mata']}°)",
+                crop_png,
+                caption=f"Wajah #{idx}: {pp.OUTPUT_SIZE}×{pp.OUTPUT_SIZE} Aligned+CLAHE (sudut {pred['sudut_mata']}°)",
                 use_container_width=True,
             )
     with col3:
-        for idx, (_, _, pred) in enumerate(daftar_pred, start=1):
+        for idx, pred in enumerate(daftar_pred, start=1):
             if pred["dikenali"]:
                 st.success(f"### Wajah #{idx}: **{pred['nama']}** ({pred['confidence'] * 100:.2f}%)")
             else:
@@ -678,13 +716,15 @@ def proses_dan_tampilkan_upload(
                     f"Alasan: {pred['alasan']} (Top-1: {pred['top1_kelas']} {pred['confidence']*100:.1f}%, "
                     f"selisih rank 1-2: {pred['margin']*100:.1f}%)"
                 )
-            st.markdown("**3 Probabilitas Teratas:**")
+            st.markdown(f"**File:** `{nama_sumber}` — **3 Probabilitas Teratas:**")
             for r_i, t in enumerate(pred["top3"], start=1):
                 st.write(f"{r_i}. **{t['nama']}** — `{t['probabilitas'] * 100:.2f}%`")
             df_tampil = pred["df_prob"].copy()
             df_tampil["Persentase"] = (df_tampil["Probabilitas"] * 100).map(lambda v: f"{v:.2f}%")
             st.dataframe(df_tampil[["Nama Kelas", "Persentase"]], hide_index=True, use_container_width=True)
             st.bar_chart(pred["df_prob"].set_index("Nama Kelas")[["Probabilitas"]], height=170)
+
+    return daftar_pred
 
 
 def render_tab_evaluasi(artefak: dict):
@@ -761,10 +801,11 @@ def render_tab_evaluasi(artefak: dict):
 
 
 def main():
-    model, label_names, feature_method, conf_threshold, margin_threshold = muat_model_extratrees()
+    model, label_names, feature_method, conf_threshold, margin_threshold, waktu_model_diubah = muat_model_extratrees()
     artefak = muat_artefak_evaluasi()
     detector = muat_detektor_wajah()
     detector_lock = _dapatkan_lock_detektor()
+    _inisialisasi_session_state()
 
     st.title("🪪 Sistem Identifikasi Wajah (5 Kelas)")
     st.caption(
@@ -775,6 +816,8 @@ def main():
     with st.sidebar:
         st.header("⚙️ Informasi Model")
         st.markdown("**Algoritma:** `ExtraTreesClassifier`")
+        st.markdown(f"**Path Model:** `{PATH_MODEL}`")
+        st.markdown(f"**Waktu Diubah:** `{waktu_model_diubah}`")
         st.markdown(f"**Fitur Aktif:** `{feature_method}` ({model.n_features_in_} dimensi)")
         st.markdown(f"**Batas Probabilitas (Validasi):** `{conf_threshold:.2f}`")
         st.markdown(f"**Batas Selisih Rank 1-2 (Validasi):** `{margin_threshold:.2f}`")
@@ -802,11 +845,18 @@ def main():
 
     with tab_upload:
         st.subheader("Upload Foto untuk Identifikasi Anggota")
-        uploaded_files = st.file_uploader(
-            "Pilih gambar wajah",
-            type=["jpg", "jpeg", "png"],
-            accept_multiple_files=True,
-        )
+        col_up, col_rst = st.columns([4, 1.2])
+        with col_rst:
+            if st.button("🗑️ Bersihkan Upload", use_container_width=True):
+                st.session_state["upload_widget_key"] += 1
+                st.rerun()
+        with col_up:
+            uploaded_files = st.file_uploader(
+                "Pilih gambar wajah",
+                type=["jpg", "jpeg", "png"],
+                accept_multiple_files=True,
+                key=f"upload_wajah_{st.session_state['upload_widget_key']}",
+            )
         if uploaded_files:
             for idx, file_obj in enumerate(uploaded_files, start=1):
                 st.markdown("---")

@@ -1,4 +1,5 @@
 
+import json
 from pathlib import Path
 
 import cv2
@@ -14,14 +15,15 @@ from sklearn.metrics import (
     ConfusionMatrixDisplay
 )
 
+import app as app_mod
 import preprocessing as pp
 
 
 ROOT = Path(__file__).parent
 
 FOLDER_UJI = ROOT / "data_uji_baru"
-PATH_MODEL = ROOT / "models" / "svm_hog_lbp.joblib"
-PATH_LABEL = ROOT / "hasil_preprocessing" / "fitur" / "fitur_hog_lbp.npz"
+PATH_MODEL = ROOT / "models" / "extra_trees_hog_lbp.joblib"
+PATH_METRICS = ROOT / "models" / "metrics.json"
 
 FOLDER_REPORT = ROOT / "reports"
 FOLDER_REPORT.mkdir(exist_ok=True)
@@ -31,11 +33,14 @@ EKSTENSI = (".jpg", ".jpeg", ".png")
 
 def main():
 
-    # Memuat model dan mapping kelas
+    # Memuat model ExtraTreesClassifier 5 kelas & batas kalibrasi validasi
     model = joblib.load(PATH_MODEL)
-
-    data = np.load(PATH_LABEL, allow_pickle=False)
-    label_names = data["label_names"].astype(str).tolist()
+    metrics = json.loads(PATH_METRICS.read_text(encoding="utf-8"))
+    label_names = [str(c) for c in model.classes_]
+    feature_method = str(metrics.get("feature_method", "lbp_spatial"))
+    kal = metrics.get("calibrated_thresholds", {})
+    conf_t = float(kal.get("confidence_threshold", 0.32))
+    margin_t = float(kal.get("margin_threshold", 0.02))
 
     y_true = []
     y_pred = []
@@ -64,7 +69,9 @@ def main():
 
                 wajah, info = pp.proses_file(
                     str(file),
-                    detector
+                    detector,
+                    align=True,
+                    apply_clahe=True,
                 )
 
                 if wajah is None:
@@ -75,12 +82,18 @@ def main():
                     })
                     continue
 
-                fitur = pp.ekstrak_fitur(wajah).reshape(1, -1)
-
-                prediksi = int(model.predict(fitur)[0])
+                fitur = pp.ekstrak_fitur(wajah, metode=feature_method).reshape(1, -1)
+                probs = model.predict_proba(fitur)[0]
+                pred = app_mod.prediksi_satu_wajah(
+                    probs,
+                    label_names,
+                    conf_threshold=conf_t,
+                    margin_threshold=margin_t,
+                )
+                prediksi_nama = pred["nama"]
 
                 aktual = label_names.index(nama_kelas)
-                prediksi_nama = label_names[prediksi]
+                prediksi = label_names.index(prediksi_nama)
 
                 y_true.append(aktual)
                 y_pred.append(prediksi)
@@ -89,6 +102,7 @@ def main():
                     "file": file.name,
                     "aktual": nama_kelas,
                     "prediksi": prediksi_nama,
+                    "confidence": round(pred["confidence"], 4),
                     "benar": nama_kelas == prediksi_nama
                 })
 
@@ -96,7 +110,7 @@ def main():
 
                 print(
                     f"{file.name}: "
-                    f"{prediksi_nama} ({status})"
+                    f"{prediksi_nama} ({pred['confidence']*100:.1f}%, {status})"
                 )
 
     finally:
@@ -143,7 +157,7 @@ def main():
         values_format="d"
     )
 
-    plt.title("SVM - Pengujian Foto Baru")
+    plt.title("ExtraTreesClassifier - Pengujian Foto Baru")
     plt.tight_layout()
 
     plt.savefig(
